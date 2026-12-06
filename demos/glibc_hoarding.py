@@ -15,7 +15,7 @@ import time
 def worker():
     pinned = None
     while True:
-        batch = [bytes(random.randint(1024, 8192)) for _ in range(4000)]  # ~20 MB
+        batch = [bytes(random.randint(10_000, 90_000)) for _ in range(400)]  # ~20 MB
         new_pin = bytes(1024)  # allocated last, sits at the end of the pool
         del batch               # free the 20 MB
         pinned = new_pin        # keep one tiny object alive

@@ -1,7 +1,8 @@
 # This file is NOT run by memwhy directly. memwhy copies it, fills in
-# __OUT__ and __ACTION__, and asks Python 3.14 to run it INSIDE the target
-# process with sys.remote_exec(). It must only use the standard library,
-# and it writes its readings to a JSON file that memwhy then reads.
+# __OUT__ and __ACTION__, and has it run INSIDE the target process (with
+# sys.remote_exec on Python 3.14+, or through gdb on older versions).
+# It must only use the standard library and work on Python 3.8+, and it
+# writes its readings to a JSON file that memwhy then reads.
 
 
 def _memwhy_probe(out_path, action):
@@ -31,8 +32,14 @@ def _memwhy_probe(out_path, action):
                 "usmblks", "fsmblks", "uordblks", "fordblks", "keepcost")]
 
         libc = ctypes.CDLL(None)
-        libc.mallinfo2.restype = MallInfo2
-        mi = libc.mallinfo2()
+        if hasattr(libc, "mallinfo2"):  # glibc 2.33+
+            libc.mallinfo2.restype = MallInfo2
+            mi = libc.mallinfo2()
+        else:  # older glibc: same numbers, but 32-bit, so they wrap past 4 GB
+            class MallInfo(ctypes.Structure):
+                _fields_ = [(n, ctypes.c_uint) for n, _ in MallInfo2._fields_]
+            libc.mallinfo.restype = MallInfo
+            mi = libc.mallinfo()
         result["glibc"] = {
             # memory glibc got from the OS for its pools
             "pool_bytes": mi.arena,

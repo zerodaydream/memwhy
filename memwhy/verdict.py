@@ -45,6 +45,23 @@ def _floor(readings):
     return out
 
 
+def _rises_throughout(late):
+    """True if memory rises in every third of the window, not in one jump.
+
+    A leak grows a bit all the time. A healthy program can jump once (a
+    cache filling up, glibc settling) and then stay flat: that is not a leak.
+    """
+    n = len(late)
+    if n < 6:
+        return True  # too few readings to tell; rely on the other checks
+    thirds = [late[:n // 3], late[n // 3:2 * n // 3], late[2 * n // 3:]]
+    lows = [min(r["rss"] for r in part) for part in thirds]
+    total = lows[2] - lows[0]
+    if total <= 0:
+        return False
+    return lows[1] - lows[0] >= 0.2 * total and lows[2] - lows[1] >= 0.2 * total
+
+
 def _top_growing_lines(readings, limit=3):
     with_lines = [r for r in readings if r["top_lines"]]
     if len(with_lines) < 2:
@@ -53,7 +70,7 @@ def _top_growing_lines(readings, limit=3):
     out = []
     for f, ln, size, count in with_lines[-1]["top_lines"]:
         s0, c0 = first.get((f, ln), (0, 0))
-        if size - s0 > 0:
+        if size - s0 >= 64 * 1024:  # skip tiny noise (incl. memwhy's own probe)
             out.append({"file": f, "line": ln, "bytes": size - s0, "objects": count - c0})
     return sorted(out, key=lambda x: -x["bytes"])[:limit]
 
@@ -88,13 +105,27 @@ def analyze(readings):
         "top_lines": _top_growing_lines(usable),
     }
 
+    # Step 1: judge Python objects on their own number. It is clean (no
+    # allocator or OS noise), so a steady climb there is a leak even when the
+    # OS number is jumpy. Data that is only "in flight" bounces instead.
+    py = growth["python"]
+    py_straight = _straightness(ts, [r["python"] for r in late])
+    report["python_straightness"] = py_straight
+    if py >= max(3 * MB, 0.15 * max(rss_growth, 0)) and py_straight >= 0.9:
+        report["verdict"] = "PYTHON_LEAK"
+        report["shares"] = {}
+        return report
+
+    # Step 2: otherwise, is the process growing at all?
     # A leak climbs steadily. Small growth, or growth that zig-zags
     # (warm-up, caches filling, normal churn), is not a leak.
-    if rss_growth < max(5 * MB, 0.05 * late[0]["rss"]) or straight < 0.6:
+    steady = _rises_throughout(late)
+    report["steady"] = steady
+    if rss_growth < max(5 * MB, 0.05 * late[0]["rss"]) or straight < 0.6 or not steady:
         report["verdict"] = "NOT_GROWING"
         return report
 
-    py = growth["python"]
+    # Step 3: which layer does the growth come from?
     # Python objects bigger than 512 bytes are allocated through glibc, so
     # glibc "in use" also rises in a Python leak. Only the part that Python
     # objects don't explain is blamed on C code.
@@ -104,11 +135,7 @@ def analyze(readings):
     report["shares"] = {"python": py / rss_growth, "native": native / rss_growth,
                         "kept": kept / rss_growth, "outside": outside / rss_growth}
 
-    # Order matters. Python objects in RAM cost roughly 2x what tracemalloc
-    # counts (allocator overhead), so a 20% share already means "most of it".
-    if py >= 0.2 * rss_growth:
-        report["verdict"] = "PYTHON_LEAK"
-    elif native >= 0.4 * rss_growth:
+    if native >= 0.4 * rss_growth:
         report["verdict"] = "NATIVE_LEAK"
     elif kept >= 0.4 * rss_growth:
         report["verdict"] = "GLIBC_HOARDING"
@@ -141,8 +168,9 @@ def render(report, pid):
 
     a0, a1 = report["arenas"]
     if v == "NOT_GROWING":
-        lines.append("VERDICT: NOT GROWING. No steady climb: memory is flat or just going")
-        lines.append(f"up and down with normal work (straight-line fit {report['straightness']:.2f}, leaks are ~1.0).")
+        lines.append("VERDICT: NOT GROWING. No steady climb: memory is flat, going up and down")
+        lines.append("with normal work, or jumped once and stayed there. If you suspect a slow")
+        lines.append("leak, watch longer: --duration 600")
     elif v == "PYTHON_LEAK":
         lines.append("VERDICT: REAL LEAK in Python code. Python objects keep piling up.")
         for t in report["top_lines"]:

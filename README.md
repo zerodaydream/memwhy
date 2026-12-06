@@ -1,5 +1,7 @@
 # memwhy
 
+**Stop hunting memory leaks that aren't there.**
+
 Is it a memory leak, or not? Point memwhy at a running Python process and it
 tells you which of five things is happening:
 
@@ -14,14 +16,19 @@ tells you which of five things is happening:
 Your Python app's memory keeps climbing. memwhy tells you if it's really a leak, in one minute.
 ## Use
 
-Linux and Python 3.14+ only (it uses `sys.remote_exec` to look inside the process).
+Linux, Python 3.8 to 3.14. Run memwhy inside the same machine or container as
+the program you want to check.
 
 ```bash
 python -m memwhy <pid>                 # watch for 60s, then give a verdict
 python -m memwhy <pid> --duration 300  # watch longer for slow leaks
 ```
 
-Run it as the same user as the target (or root). In Docker, add `--cap-add=SYS_PTRACE`.
+- Run it as the same user as the target (or root). In Docker, add `--cap-add=SYS_PTRACE`.
+- **Python 3.14:** nothing else needed (uses Python's built-in `sys.remote_exec`).
+- **Python 3.8 to 3.13:** install gdb first (`apt-get install gdb`). memwhy uses it
+  to ask the program to run memwhy's probe at its next safe moment. It never
+  interrupts a thread that is inside the memory allocator.
 
 ## How it works
 
@@ -38,14 +45,21 @@ of work), and only if the growth is steady.
 ## Test
 
 ```bash
-sh test_demos.sh    # runs the 5 demos in demos/ in Docker and checks each verdict
+sh test_demos.sh            # the 5 demos in demos/, on Python 3.14, in Docker
+sh tests/test_versions.sh   # the 5 demos on every Python from 3.8 to 3.14
 ```
 
 ## Known limits
 
 - Linux with glibc only. Alpine (musl) gets no glibc layer.
+- Tested on Debian bookworm (glibc 2.36) and trixie (glibc 2.41). Older glibc
+  (< 2.33) falls back to `mallinfo()`, which is untested and wraps past 4 GB.
 - tracemalloc adds some CPU and memory overhead while memwhy watches. memwhy
   subtracts its own memory and switches tracemalloc off when it finishes.
 - The target must be running Python code now and then (not stuck inside one C call).
-- Python 3.13 and older are not supported yet (would need gdb to attach).
+- Point it at a program that has been running for a while. In its first minute,
+  glibc is still settling and a healthy program can look like "NOT A LEAK".
+- Test results: 79 of 80 checks pass across Python 3.8 to 3.14 (5 demos, 8
+  setups, 2 rounds). The one miss was that warm-up case.
+- The free-threaded (no-GIL) builds of 3.13/3.14 are untested.
 - The jemalloc comparison mode is not built yet.
