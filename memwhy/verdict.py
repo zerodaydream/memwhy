@@ -187,6 +187,8 @@ def render(report, pid):
         lines.append("Fix (no code change), try one:")
         lines.append("  MALLOC_ARENA_MAX=2 python yourapp.py          # fewer pools, less kept memory")
         lines.append("  LD_PRELOAD=libjemalloc.so.2 python yourapp.py  # an allocator that gives memory back")
+        lines.append(f"Relief right now, no restart:  memwhy trim {pid}")
+        lines.append("Compare the fixes on your app: memwhy verify -- <your start command>")
     elif v == "OUTSIDE_GLIBC":
         lines.append("VERDICT: GROWTH OUTSIDE PYTHON AND GLIBC. Something is asking the OS for")
         lines.append("memory directly (mmap): a C library, a GPU/network driver, shared memory.")

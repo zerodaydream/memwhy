@@ -21,6 +21,34 @@ def _memwhy_probe(out_path, action):
         os.replace(out_path + ".tmp", out_path)
         return
 
+    if action == "trim":
+        # Ask glibc to give its freed-but-kept memory back to the OS, in
+        # every pool. Nothing in use is touched, so the program is unaffected.
+        import time
+
+        def rss():
+            with open("/proc/self/status") as f:
+                for line in f:
+                    if line.startswith("VmRSS:"):
+                        return int(line.split()[1]) * 1024
+            return 0
+
+        result = {}
+        try:
+            libc = ctypes.CDLL(None)
+            libc.malloc_trim.argtypes = [ctypes.c_size_t]
+            result["rss_before"] = rss()
+            start = time.monotonic()
+            result["released"] = bool(libc.malloc_trim(0))
+            result["seconds"] = time.monotonic() - start
+            result["rss_after"] = rss()
+        except Exception as e:  # e.g. musl / Alpine has no malloc_trim
+            result["error"] = repr(e)
+        with open(out_path + ".tmp", "w") as f:
+            json.dump(result, f)
+        os.replace(out_path + ".tmp", out_path)
+        return
+
     result = {"errors": []}
 
     # --- Layer 2: glibc's own books -------------------------------------

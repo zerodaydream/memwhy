@@ -5,14 +5,14 @@
 Your Python app's memory keeps climbing. memwhy tells you if it's really a leak, in one minute.
 
 ```bash
-python -m memwhy <pid>
+python -m memwhy <pid>           # diagnose: is it a leak, and where?
+python -m memwhy trim <pid>      # relief now: give kept memory back to the OS
+python -m memwhy verify -- <cmd> # prove the fix on your app before deploying
 ```
 
 ```
 VERDICT: NOT A LEAK. Your program freed this memory, but glibc kept it
 instead of giving it back to the OS (33 memory pools, was 28).
-Fix (no code change), try one:
-  MALLOC_ARENA_MAX=2 python yourapp.py
 ```
 
 No code changes, no restart, no profiler to set up: point it at the running process and it reads the evidence.
@@ -103,6 +103,52 @@ recent_reports[(customer_id, time.time())] = body[:4000]
 
 Same service, same symptom (memory going up), three different answers, each with the right next step.
 
+### 4. Before deploying the fix: `memwhy verify`
+
+Which fix should you ship? The internet usually says "switch to jemalloc". `verify`
+starts the service once per setup, sends it the same traffic each time, and measures:
+
+```
+$ memwhy verify --load "python load.py" -- uvicorn app:app
+
+  setup                     start      end    growth   per hour  shape
+  plain glibc                 64M     111M    +45.4M    +2,817M  ▁▁▁▂▂▃▃▄▄▄▄▄▅▅▅▅▇▇▇▇▇▇▇█
+  MALLOC_ARENA_MAX=2          54M      69M    +14.6M      +893M  ▁▁▁▁▂▃▃▃▃▄▅▅▅▅▅▅▆▆▆▆▆▇█▇
+  jemalloc                   137M     287M   +135.7M    +8,419M  ▁▁▁▂▃▃▄▄▄▄▄▄▆▆▆▆▅▅▅▅▇▇█▇
+
+VERDICT: use MALLOC_ARENA_MAX=2. It cuts memory growth by 68% (+45 MB -> +15 MB).
+Start your app with:  MALLOC_ARENA_MAX=2 <your start command>
+In a Dockerfile:      ENV MALLOC_ARENA_MAX=2
+```
+
+**For this service, the popular advice would have made things 3x worse.** jemalloc (with
+its default settings) grew far faster than plain glibc, in both of our runs. Every app
+is different: test, don't guess.
+
+On the buggy version, `verify` refuses to recommend a config change, because no
+allocator fixes a code bug:
+
+```
+VERDICT: no allocator fix cuts the growth by half or more. The growth is
+probably not glibc hoarding: run `memwhy <pid>` on the app to find out why.
+```
+
+### 5. Can't restart right now: `memwhy trim`
+
+The lasting fixes need a restart. `trim` gives relief immediately: it asks glibc
+inside the running process to hand its kept memory back to the OS. Nothing in use is
+touched. After a burst of multi-threaded work ([`demos/burst_then_idle.py`](demos/burst_then_idle.py)):
+
+```
+$ memwhy trim 6
+memwhy: asked glibc in process 6 to give back the memory it was keeping.
+  RSS 85 MB -> 15 MB   (gave back 70 MB, took 2 ms)
+```
+
+It's relief, not a cure: kept memory builds up again. And it helps least when a
+program does the same heavy work non-stop, because that work reuses the kept memory
+straight away (our always-busy demo got almost nothing back).
+
 ---
 
 ## What memwhy can tell you
@@ -111,7 +157,7 @@ Same service, same symptom (memory going up), three different answers, each with
 |---|---|---|
 | **REAL LEAK in Python code** | Python objects keep piling up | Fix the code at the file:line memwhy shows |
 | **REAL LEAK in C code** | A C extension calls `malloc()` without `free()` | Find the function with `memray run --native` or heaptrack |
-| **NOT A LEAK** | glibc keeps freed memory instead of returning it | `MALLOC_ARENA_MAX=2`, or jemalloc via `LD_PRELOAD` |
+| **NOT A LEAK** | glibc keeps freed memory instead of returning it | `memwhy verify` to pick a fix, `memwhy trim` for relief now |
 | **GROWTH OUTSIDE PYTHON AND GLIBC** | Something calls `mmap` directly (a driver, a C library) | Watch `/proc/<pid>/smaps`, trace `mmap` with bpftrace |
 | **NOT GROWING** | Flat, normal ups and downs, or a one-time jump | Nothing. Watch longer if you suspect a slow leak |
 
@@ -123,7 +169,16 @@ Run memwhy in the same machine or container as the program you want to check.
 python -m memwhy <pid>                 # watch for 60s, then give a verdict
 python -m memwhy <pid> --duration 600  # watch longer for slow leaks
 python -m memwhy <pid> --json          # machine-readable output
+
+python -m memwhy trim <pid>            # give glibc's kept memory back to the OS, now
+
+python -m memwhy verify --load "python load.py" -- uvicorn app:app
+                                       # restarts your app once per allocator setup
 ```
+
+`verify` tests plain glibc, `MALLOC_ARENA_MAX=2`, and jemalloc if it is installed
+(`apt-get install libjemalloc2`). Run it somewhere safe (a staging box, a container,
+your laptop), not on the production instance: it starts and stops your app.
 
 | Python | How memwhy looks inside | Needs |
 |---|---|---|
@@ -170,6 +225,7 @@ from the numbers.
 sh test_demos.sh                    # 5 demo programs on Python 3.14
 sh tests/test_versions.sh           # the 5 demos on every Python, 3.8 to 3.14
 sh examples/fastapi/run.sh buggy    # the real-world example (normal | fixed | buggy)
+sh examples/fastapi/run.sh verify   # verify on the example (verify | verify-buggy)
 ```
 
 The [`demos/`](demos/) cover each verdict: a real leak, a C leak, glibc hoarding, an
@@ -185,4 +241,6 @@ mmap leak and a healthy program. **79 of 80 checks pass** across Python 3.8 to 3
 - While it watches, tracemalloc adds some CPU and memory overhead to the target.
 - The target must run Python code now and then (not stuck inside one long C call).
 - Free-threaded (no-GIL) builds of 3.13/3.14 are untested.
-- Not built yet: an automatic before/after comparison with jemalloc.
+- `verify` is only as good as the traffic you give it: use a `--load` that looks like
+  production. It tests jemalloc with default settings only.
+- `trim` needs glibc (`malloc_trim`); it does nothing on Alpine/musl.
