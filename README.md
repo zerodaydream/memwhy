@@ -2,64 +2,187 @@
 
 **Stop hunting memory leaks that aren't there.**
 
-Is it a memory leak, or not? Point memwhy at a running Python process and it
-tells you which of five things is happening:
-
-| Verdict | Meaning | What to do |
-|---|---|---|
-| REAL LEAK in Python code | Python objects keep piling up | Fix the code at the line memwhy shows |
-| REAL LEAK in C code | A C library calls malloc() without free() | `memray run --native` / heaptrack |
-| NOT A LEAK | glibc keeps freed memory instead of returning it | `MALLOC_ARENA_MAX=2` or jemalloc |
-| GROWTH OUTSIDE PYTHON AND GLIBC | Something calls mmap directly | Watch `/proc/<pid>/smaps`, trace mmap |
-| NOT GROWING | Memory is flat or just going up and down | Nothing |
-
 Your Python app's memory keeps climbing. memwhy tells you if it's really a leak, in one minute.
-## Use
 
-Linux, Python 3.8 to 3.14. Run memwhy inside the same machine or container as
-the program you want to check.
+```bash
+python -m memwhy <pid>
+```
+
+```
+VERDICT: NOT A LEAK. Your program freed this memory, but glibc kept it
+instead of giving it back to the OS (33 memory pools, was 28).
+Fix (no code change), try one:
+  MALLOC_ARENA_MAX=2 python yourapp.py
+```
+
+No code changes, no restart, no profiler to set up: point it at the running process and it reads the evidence.
+
+---
+
+## The problem
+
+Your service's memory graph only goes up. It gets OOM-killed every few days. The team
+spends a week with profilers looking for the leak... and the code turns out to be fine.
+
+The memory was freed. **glibc, the C library underneath Python, kept it** instead of
+returning it to the OS. Every worker thread gets its own memory pool, and each pool
+holds on to freed space. Python's own tools can't see this, so they show nothing.
+
+This keeps happening to real teams:
+[BetterUp](https://build.betterup.com/chasing-a-memory-leak-in-our-async-fastapi-service-how-jemalloc-fixed-our-rss-creep/) (FastAPI),
+[FinBox](https://www.finbox.in/blog/beyond-python-heap-fixing-memory-retention-with-jemalloc),
+[PyTorch users](https://discuss.pytorch.org/t/if-your-pytorch-process-runs-out-of-memory-after-hours-of-switching-between-models-the-problem-isnt-pytorch-its-glibcs-malloc-arena-allocator/224743.md),
+[Python forum](https://discuss.python.org/t/memory-leak-when-using-concurrent-futures-threadpoolexecutor-with-glibc-but-possibly-not-with-jemalloc/108311).
+And sometimes it *is* a real leak, but one no Python profiler can see:
+[Mistral's vLLM leak](https://mistral.ai/news/debugging-memory-leak-in-vllm) lived entirely outside Python and glibc.
+
+memwhy runs the whole diagnosis checklist for you, in a minute.
+
+---
+
+## Real world: a FastAPI service under growing traffic
+
+[`examples/fastapi/`](examples/fastapi/) is a typical FastAPI service: one endpoint
+builds a JSON report, and traffic grows from 1 to 32 concurrent clients, like a
+service through the morning. We ran memwhy on it three times.
+**Everything below is real output**, from `sh examples/fastapi/run.sh [mode]`.
+
+### 1. The normal service: "it's leaking!"... it isn't
+
+RSS climbed **76 MB → 131 MB in one minute**. This is the graph that starts a leak hunt.
+
+```
+  where the growth is                      growth
+  Python objects (tracemalloc)            +0.4 MB
+  glibc: in use                           +1.5 MB
+  glibc: freed but kept                  +14.7 MB   <- here
+  outside glibc (pymalloc, mmap)          +1.8 MB
+  total RSS (what the OS sees)           +17.7 MB
+
+VERDICT: NOT A LEAK. Your program freed this memory, but glibc kept it
+instead of giving it back to the OS (33 memory pools, was 28).
+```
+
+Python objects are flat. Nothing is leaking. FastAPI runs plain `def` endpoints
+in a thread pool, each thread got its own glibc pool, and the pools hoard freed memory.
+
+### 2. Same service, with memwhy's fix
+
+One environment variable, no code change: `MALLOC_ARENA_MAX=2`.
+
+| Same minute of growing traffic | RSS start | RSS end | Growth |
+|---|---|---|---|
+| Before | 76 MB | 131 MB | **+55 MB** |
+| With `MALLOC_ARENA_MAX=2` | 56 MB | 66 MB | **+10 MB** |
+
+```
+VERDICT: NOT GROWING. No steady climb.
+```
+
+### 3. Same service, with a real bug
+
+Now we add a classic mistake: a "recent reports" cache whose key includes the time,
+so it never repeats and never shrinks.
+
+```
+  where the growth is                      growth
+  Python objects (tracemalloc)           +22.7 MB   <- here
+  glibc: in use                          +24.2 MB
+  glibc: freed but kept                  +28.5 MB
+  total RSS (what the OS sees)           +43.5 MB
+
+VERDICT: REAL LEAK in Python code. Python objects keep piling up.
+  /w/examples/fastapi/app.py:29  +45.7 MB, +31,007 objects
+```
+
+And line 29 is exactly the bug:
+
+```python
+recent_reports[(customer_id, time.time())] = body[:4000]
+```
+
+Same service, same symptom (memory going up), three different answers, each with the right next step.
+
+---
+
+## What memwhy can tell you
+
+| Verdict | What's happening | What to do |
+|---|---|---|
+| **REAL LEAK in Python code** | Python objects keep piling up | Fix the code at the file:line memwhy shows |
+| **REAL LEAK in C code** | A C extension calls `malloc()` without `free()` | Find the function with `memray run --native` or heaptrack |
+| **NOT A LEAK** | glibc keeps freed memory instead of returning it | `MALLOC_ARENA_MAX=2`, or jemalloc via `LD_PRELOAD` |
+| **GROWTH OUTSIDE PYTHON AND GLIBC** | Something calls `mmap` directly (a driver, a C library) | Watch `/proc/<pid>/smaps`, trace `mmap` with bpftrace |
+| **NOT GROWING** | Flat, normal ups and downs, or a one-time jump | Nothing. Watch longer if you suspect a slow leak |
+
+## Quick start
+
+Run memwhy in the same machine or container as the program you want to check.
 
 ```bash
 python -m memwhy <pid>                 # watch for 60s, then give a verdict
-python -m memwhy <pid> --duration 300  # watch longer for slow leaks
+python -m memwhy <pid> --duration 600  # watch longer for slow leaks
+python -m memwhy <pid> --json          # machine-readable output
 ```
 
-- Run it as the same user as the target (or root). In Docker, add `--cap-add=SYS_PTRACE`.
-- **Python 3.14:** nothing else needed (uses Python's built-in `sys.remote_exec`).
-- **Python 3.8 to 3.13:** install gdb first (`apt-get install gdb`). memwhy uses it
-  to ask the program to run memwhy's probe at its next safe moment. It never
-  interrupts a thread that is inside the memory allocator.
+| Python | How memwhy looks inside | Needs |
+|---|---|---|
+| 3.14 | Python's built-in `sys.remote_exec` | nothing |
+| 3.8 to 3.13 | gdb asks Python to run memwhy's probe at its next safe moment | `apt-get install gdb` |
+
+- Run it as the same user as the target, or root. In Docker, add `--cap-add=SYS_PTRACE`.
+- Point it at a process that has been running for a while (a minute or more).
+- No dependencies: memwhy is standard-library Python.
 
 ## How it works
 
-Every few seconds it takes one reading from each layer of memory:
+Memory in a Python program passes through three layers, and each keeps its own books.
+memwhy reads all three every few seconds:
 
-1. **Python objects**: tracemalloc, switched on inside the process
-2. **glibc**: `mallinfo2()` and `malloc_info()`, called inside the process
-3. **The OS**: `/proc/<pid>/status`, read from outside
+```
+ Your code          cache[key] = value
+                         |
+ 1. Python objects  tracemalloc          <- read inside the process
+                         |  malloc / free
+ 2. glibc           mallinfo2, malloc_info   <- read inside the process
+                         |  brk / mmap
+ 3. The OS          /proc/<pid>/status   <- read from outside (RSS)
+```
 
-Then it looks at which layer the growth is in, over the second half of the
-watch (to skip warm-up), following the lowest points (to ignore normal bursts
-of work), and only if the growth is steady.
+A leak grows the top layer, and everything below grows with it. glibc hoarding grows
+only layer 2's "freed but kept" memory. An mmap leak grows only layer 3.
+memwhy finds **which layer the growth is in**:
 
-## Test
+1. **Python objects first.** If they climb in a steady line, it's a Python leak, and
+   tracemalloc gives the file and line.
+2. **Is memory really growing?** It uses the second half of the watch (skips warm-up),
+   follows the lowest readings (ignores bursts of work) and requires a rise
+   throughout (a one-time jump is not a leak).
+3. **Which layer explains the growth?** In use in glibc (C leak), freed but kept
+   (hoarding), or outside glibc (mmap).
+
+When it finishes, it switches its tracking off again and subtracts its own memory use
+from the numbers.
+
+## Tested
 
 ```bash
-sh test_demos.sh            # the 5 demos in demos/, on Python 3.14, in Docker
-sh tests/test_versions.sh   # the 5 demos on every Python from 3.8 to 3.14
+sh test_demos.sh                    # 5 demo programs on Python 3.14
+sh tests/test_versions.sh           # the 5 demos on every Python, 3.8 to 3.14
+sh examples/fastapi/run.sh buggy    # the real-world example (normal | fixed | buggy)
 ```
+
+The [`demos/`](demos/) cover each verdict: a real leak, a C leak, glibc hoarding, an
+mmap leak and a healthy program. **79 of 80 checks pass** across Python 3.8 to 3.14
+(8 setups, 2 rounds). The one miss was a healthy program only 10 seconds old, called
+"NOT A LEAK" while glibc was still settling. memwhy never called a real leak harmless.
 
 ## Known limits
 
-- Linux with glibc only. Alpine (musl) gets no glibc layer.
-- Tested on Debian bookworm (glibc 2.36) and trixie (glibc 2.41). Older glibc
-  (< 2.33) falls back to `mallinfo()`, which is untested and wraps past 4 GB.
-- tracemalloc adds some CPU and memory overhead while memwhy watches. memwhy
-  subtracts its own memory and switches tracemalloc off when it finishes.
-- The target must be running Python code now and then (not stuck inside one C call).
-- Point it at a program that has been running for a while. In its first minute,
-  glibc is still settling and a healthy program can look like "NOT A LEAK".
-- Test results: 79 of 80 checks pass across Python 3.8 to 3.14 (5 demos, 8
-  setups, 2 rounds). The one miss was that warm-up case.
-- The free-threaded (no-GIL) builds of 3.13/3.14 are untested.
-- The jemalloc comparison mode is not built yet.
+- Linux with glibc only. Alpine (musl), macOS and Windows are not supported.
+- Tested on Debian bookworm (glibc 2.36) and trixie (glibc 2.41). glibc older than
+  2.33 falls back to `mallinfo()`, which is untested and wraps past 4 GB.
+- While it watches, tracemalloc adds some CPU and memory overhead to the target.
+- The target must run Python code now and then (not stuck inside one long C call).
+- Free-threaded (no-GIL) builds of 3.13/3.14 are untested.
+- Not built yet: an automatic before/after comparison with jemalloc.
