@@ -45,6 +45,25 @@ memwhy runs the whole diagnosis checklist for you, in a minute.
 
 ---
 
+## Why it's useful
+
+- **Days of leak hunting become one minute.** Instead of trying profiler after profiler,
+  you get a direct answer: leak in your code, leak in a C library, or not a leak at all.
+- **You stop fixing the wrong thing.** Most "leaks" in long-running Python services are
+  glibc keeping freed memory. No code change will fix that, and memwhy says so up front.
+- **You ship the right fix.** The usual advice ("switch to jemalloc") made our example
+  service grow 3x *faster*. `memwhy verify` measures each fix on your app before you deploy.
+- **It works on the live process.** No restart, no code changes, no redeploy with a
+  profiler: attach to the process that's misbehaving right now, then detach.
+- **It sees what Python profilers can't.** Memory kept by glibc, leaks in C extensions,
+  and memory a library maps straight from the OS are all invisible to tracemalloc alone.
+- **It buys time.** When a restart isn't an option, `memwhy trim` hands kept memory back
+  to the OS in milliseconds.
+- **Nothing to install around it.** Pure standard-library Python, MIT licensed,
+  Python 3.8 to 3.14.
+
+---
+
 ## Real world: a FastAPI service under growing traffic
 
 [`examples/fastapi/`](examples/fastapi/) is a typical FastAPI service: one endpoint
