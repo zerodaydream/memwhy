@@ -7,9 +7,9 @@ on:
 
 jobs:
   demos:
-    # Each job builds a small Debian image with that Python + gdb, then runs
+    # Each job builds a small Debian image with that Python, then runs
     # the 5 demo programs with memwhy watching them (see test_demos.sh).
-    name: Python ${{ matrix.python }}${{ matrix.attach && ' (via gdb)' || '' }}
+    name: Python ${{ matrix.python }}${{ matrix.attach && ' (via ptrace)' || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -23,11 +23,13 @@ jobs:
           - { python: "3.12", tag: "3.12-slim" }
           - { python: "3.13", tag: "3.13-slim" }
           - { python: "3.14", tag: "3.14-slim" }
-          - { python: "3.14", tag: "3.14-slim", attach: gdb }
+          - { python: "3.14", tag: "3.14-slim", attach: ptrace }
     steps:
       - uses: actions/checkout@v5
       - name: Build test image
         run: docker build --build-arg TAG=${{ matrix.tag }} -t memwhy-test tests
+      - name: Attaching leaves the target unharmed
+        run: docker run --rm --cap-add=SYS_PTRACE -v "$PWD":/w -w /w memwhy-test python tests/test_ptrace.py
       - name: Run demos
         env:
           IMAGE: memwhy-test

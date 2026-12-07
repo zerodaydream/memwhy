@@ -8,8 +8,7 @@ url="https://github.com/zerodaydream/memwhy"
 license=('MIT')
 depends=('python')
 makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
-optdepends=('gdb: attach to Python processes older than 3.14, or of another version'
-            'jemalloc: let memwhy verify test jemalloc too')
+optdepends=('jemalloc: let memwhy verify test jemalloc too')
 source=("https://files.pythonhosted.org/packages/source/${pkgname::1}/$pkgname/$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')  # run `updpkgsums` once the release is on PyPI
 

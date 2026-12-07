@@ -216,7 +216,7 @@ your laptop), not on the production instance: it starts and stops your app.
 | Python | How memwhy looks inside | Needs |
 |---|---|---|
 | 3.14 | Python's built-in `sys.remote_exec` | nothing |
-| 3.8 to 3.13 | gdb asks Python to run memwhy's probe at its next safe moment | `apt-get install gdb` |
+| 3.8 to 3.13 | memwhy uses ptrace to ask Python to run its probe at the next safe moment | nothing |
 
 - Run it as the same user as the target, or root. In Docker, add `--cap-add=SYS_PTRACE`.
 - Point it at a process that has been running for a while (a minute or more).

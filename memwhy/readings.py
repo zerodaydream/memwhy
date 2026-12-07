@@ -2,15 +2,14 @@
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
 
+from . import ptrace_inject
+
 PROBE = (Path(__file__).parent / "probe_template.py").read_text()
-GDB_SCRIPT = str(Path(__file__).parent / "gdb_inject.py")
 
 
 class ProbeError(RuntimeError):
@@ -48,49 +47,6 @@ def target_python_version(pid):
         return None
 
 
-def _inject_remote_exec(pid, script_path):
-    """Python 3.14+: the interpreter's own, built-in way to run code in a process."""
-    try:
-        sys.remote_exec(pid, script_path)
-    except PermissionError as e:
-        raise ProbeError(
-            f"not allowed to attach to {pid} ({e}). Run memwhy as the same user, "
-            "or as root; in Docker add --cap-add=SYS_PTRACE") from e
-    except RuntimeError as e:
-        raise ProbeError(f"could not attach to {pid}: {e}") from e
-
-
-def _inject_gdb(pid, script_path, patience=20.0):
-    """Python 3.8-3.13: use the gdb debugger to ask the target to run our probe."""
-    gdb = shutil.which("gdb")
-    if not gdb:
-        raise ProbeError("this target needs gdb to attach (Python < 3.14, or a "
-                         "different version than memwhy's). Install it: apt-get install gdb")
-    env = dict(os.environ, MEMWHY_SCRIPT=script_path)
-    give_up = time.monotonic() + patience
-    while time.monotonic() < give_up:
-        try:
-            out = subprocess.run(
-                [gdb, "-p", str(pid), "-batch", "-nx", "-q", "-x", GDB_SCRIPT],
-                env=env, capture_output=True, text=True, timeout=30)
-        except subprocess.TimeoutExpired:
-            raise ProbeError(f"gdb did not finish attaching to {pid} within 30s")
-        text = out.stdout + out.stderr
-        if "MEMWHY_OK" in text:
-            return
-        if "MEMWHY_BUSY" in text:  # a thread was inside malloc: try again shortly
-            time.sleep(0.02)
-            continue
-        err = re.search(r"MEMWHY_ERR (.*)", text)
-        if err:
-            raise ProbeError(f"gdb could not set up the probe: {err.group(1)}")
-        if "ptrace" in text.lower() or "not permitted" in text.lower():
-            raise ProbeError(f"not allowed to attach to {pid}. Run as the same user or "
-                             "root; in Docker add --cap-add=SYS_PTRACE")
-        raise ProbeError(f"gdb failed to attach to {pid}: {text.strip()[-300:]}")
-    raise ProbeError(f"process {pid} was always busy inside malloc; try again")
-
-
 def run_probe(pid, action="read", timeout=15.0):
     """Run probe_template.py inside the target process and return its readings."""
     tmp = tempfile.gettempdir()
@@ -104,10 +60,17 @@ def run_probe(pid, action="read", timeout=15.0):
         # sys.remote_exec only works when memwhy and the target run the same
         # Python version, and that version is 3.14 or newer.
         same = target_python_version(pid) == tuple(sys.version_info[:2])
-        if hasattr(sys, "remote_exec") and same and os.environ.get("MEMWHY_ATTACH") != "gdb":
-            _inject_remote_exec(pid, script_path)
-        else:
-            _inject_gdb(pid, script_path)
+        try:
+            if hasattr(sys, "remote_exec") and same and os.environ.get("MEMWHY_ATTACH") != "ptrace":
+                sys.remote_exec(pid, script_path)
+            else:
+                ptrace_inject.run_script(pid, script_path)
+        except PermissionError as e:
+            raise ProbeError(
+                f"not allowed to attach to {pid} ({e}). Run memwhy as the same user, "
+                "or as root; in Docker add --cap-add=SYS_PTRACE") from e
+        except (OSError, RuntimeError) as e:
+            raise ProbeError(f"could not attach to {pid}: {e}") from e
         # The target runs the script the next time it executes Python code.
         deadline = time.monotonic() + timeout
         while not os.path.exists(out_path):
