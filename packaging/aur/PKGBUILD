@@ -1,0 +1,30 @@
+# Maintainer: Dhanush Anumakonda
+pkgname=memwhy
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Is it a memory leak, or not? Diagnose growing memory in running Python processes"
+arch=('any')
+url="https://github.com/zerodaydream/memwhy"
+license=('MIT')
+depends=('python')
+makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
+optdepends=('gdb: attach to Python processes older than 3.14, or of another version'
+            'jemalloc: let memwhy verify test jemalloc too')
+source=("https://files.pythonhosted.org/packages/source/${pkgname::1}/$pkgname/$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')  # run `updpkgsums` once the release is on PyPI
+
+build() {
+  cd "$pkgname-$pkgver"
+  python -m build --wheel --no-isolation
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  python tests/test_verdict.py
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  python -m installer --destdir="$pkgdir" dist/*.whl
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
