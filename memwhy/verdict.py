@@ -4,6 +4,7 @@ import os
 import sys
 
 MB = 1 << 20
+MIN_USABLE = 12  # readings needed to tell "rises the whole time" from one mid-work jump
 
 # Buckets that RSS growth can come from (see readings.take_reading).
 LAYERS = [
@@ -116,10 +117,10 @@ def analyze(readings):
     # We judge the second half; it needs enough points to tell "rises the whole
     # time" from "one reading landed mid-work". The default 60s at -i 3 gives ~15
     # (each reading itself takes ~1s).
-    if len(usable) < 12:
+    if len(usable) < MIN_USABLE:
         return {"verdict": "TOO_SHORT",
-                "headline": f"Only {len(usable)} usable readings; need 12 to judge. "
-                            "Watch longer: the default --duration 60 is enough."}
+                "headline": f"Only {len(usable)} usable readings; need {MIN_USABLE} to judge. "
+                            "Let it run longer before stopping it."}
     late = usable[len(usable) // 2:]
     late = _floor(late)
     ts = [r["t"] for r in late]

@@ -11,7 +11,7 @@ import sys
 import time
 
 from .readings import ProbeError, read_os, run_probe, take_reading
-from .verdict import MB, analyze, render
+from .verdict import MB, MIN_USABLE, analyze, render
 
 
 def main(argv=None):
@@ -81,7 +81,9 @@ def watch_main(argv):
             print(f"  RSS {r['rss'] / MB:8.1f} MB | python {r['python'] / MB:7.1f} | "
                   f"glibc used {r['glibc_in_use'] / MB:7.1f} kept {r['glibc_free_kept'] / MB:7.1f} | "
                   f"outside {r['outside_glibc'] / MB:7.1f}", file=log)
-            if time.monotonic() + args.interval > end:
+            # +1: the first reading is dropped. Slow readings (big heaps) can
+            # outlast --duration, so keep going until there are enough.
+            if time.monotonic() + args.interval > end and len(readings) >= MIN_USABLE + 1:
                 break
             time.sleep(args.interval)
     except KeyboardInterrupt:

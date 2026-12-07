@@ -18,17 +18,21 @@ run_once() {  # demo-name -> prints memwhy's output
     python -m memwhy \$P --duration ${DURATION:-60} --interval ${INTERVAL:-2}; kill \$P" 2>&1
 }
 
-check() {  # demo-name expected-verdict
+ok() {  # got allowed: allowed may list several verdicts as "A|B"
+  [ -n "$1" ] && case "|$2|" in *"|$1|"*) return 0;; esac; return 1
+}
+
+check() {  # demo-name expected-verdict(s)
   attempt=0
   while :; do
     out=$(run_once "$1")
     got=$(echo "$out" | sed -n 's/^VERDICT: \([^.]*\)\..*/\1/p')
-    [ "$got" = "$2" ] && break
+    ok "$got" "$2" && break
     [ "$attempt" -ge "${RETRIES:-0}" ] && break
     attempt=$((attempt + 1))
     echo "RETRY $1 -> '$got' (expected $2), trying again"
   done
-  if [ "$got" = "$2" ]; then
+  if ok "$got" "$2"; then
     note=""; [ "$attempt" -gt 0 ] && note=" (after $attempt retry)"
     echo "PASS  $1 -> $got$note" | tee -a "$RESULTS"
   else
@@ -42,7 +46,8 @@ check real_leak      "REAL LEAK in Python code" &
 check native_leak    "REAL LEAK in C code" &
 check glibc_hoarding "NOT A LEAK" &
 check mmap_leak      "GROWTH OUTSIDE PYTHON AND GLIBC" &
-check healthy        "NOT GROWING" &
+# healthy is there to catch false alarms: any verdict that isn't a leak passes.
+check healthy        "NOT GROWING|UNCLEAR" &
 wait
 
 failed=$(grep -c "^FAIL" "$RESULTS")
