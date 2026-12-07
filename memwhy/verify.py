@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-from .verdict import MB, _slope
+from .verdict import MB, _slope, sparkline
 
 JEMALLOC_PATHS = [
     "/usr/lib/*/libjemalloc.so.2", "/usr/lib/libjemalloc.so.2",
@@ -105,15 +105,6 @@ def run_setup(name, extra_env, cmd, load, warmup, duration, interval, log):
     return {"name": name, "env": extra_env, "rss": rss, "start": rss[0], "end": rss[-1],
             "peak": max(rss), "growth": growth,
             "per_hour": growth / window * 3600 if window else 0}
-
-
-def sparkline(values, width=24):
-    bars = "▁▂▃▄▅▆▇█"
-    if len(values) > width:  # shrink to width by sampling evenly
-        values = [values[int(i * len(values) / width)] for i in range(width)]
-    lo, hi = min(values), max(values)
-    span = hi - lo or 1
-    return "".join(bars[int((v - lo) / span * (len(bars) - 1))] for v in values)
 
 
 def render(results, jemalloc_missing):

@@ -1,5 +1,8 @@
 """Turn a series of readings into a verdict: which layer is the growth in?"""
 
+import os
+import sys
+
 MB = 1 << 20
 
 # Buckets that RSS growth can come from (see readings.take_reading).
@@ -9,6 +12,38 @@ LAYERS = [
     ("glibc_free_kept", "glibc: freed but kept"),
     ("outside_glibc", "outside glibc (pymalloc, mmap)"),
 ]
+
+
+def sparkline(values, width=24, min_span=0):
+    """A tiny text graph: ▁ is the lowest reading, █ the highest.
+
+    min_span keeps small noise flat: a change under it never fills the height.
+    """
+    bars = "▁▂▃▄▅▆▇█"
+    if len(values) > width:  # shrink to width by sampling evenly
+        values = [values[int(i * len(values) / width)] for i in range(width)]
+    lo, hi = min(values), max(values)
+    span = max(hi - lo, min_span) or 1
+    return "".join(bars[int((v - lo) / span * (len(bars) - 1))] for v in values)
+
+
+def _paint(text, code):
+    """Colour text on a terminal; plain when piped or NO_COLOR is set."""
+    if not sys.stdout.isatty() or "NO_COLOR" in os.environ:
+        return text
+    return f"\033[{code}m{text}\033[0m"
+
+
+RED, GREEN, YELLOW, CYAN, BOLD, DIM = "31;1", "32;1", "33;1", "36", "1", "2"
+# Which colour each verdict gets, and which layer row it points at.
+VERDICT_STYLE = {
+    "PYTHON_LEAK": (RED, "python"),
+    "NATIVE_LEAK": (RED, "glibc_in_use"),
+    "GLIBC_HOARDING": (YELLOW, "glibc_free_kept"),
+    "OUTSIDE_GLIBC": (RED, "outside_glibc"),
+    "NOT_GROWING": (GREEN, None),
+    "UNCLEAR": (YELLOW, None),
+}
 
 
 def _slope(xs, ys):
@@ -79,11 +114,12 @@ def analyze(readings):
     # run, so start-up warm-up isn't mistaken for a leak.
     usable = readings[1:]
     # We judge the second half; it needs enough points to tell "rises the whole
-    # time" from "one reading landed mid-work". 12 readings = ~40s at -i 3.
+    # time" from "one reading landed mid-work". The default 60s at -i 3 gives ~15
+    # (each reading itself takes ~1s).
     if len(usable) < 12:
         return {"verdict": "TOO_SHORT",
                 "headline": f"Only {len(usable)} usable readings; need 12 to judge. "
-                            "Watch longer (--duration) or more often (--interval)."}
+                            "Watch longer: the default --duration 60 is enough."}
     late = usable[len(usable) // 2:]
     late = _floor(late)
     ts = [r["t"] for r in late]
@@ -105,6 +141,8 @@ def analyze(readings):
         "end": {k: late[-1][k] for k, _ in LAYERS},
         "arenas": (late[0]["arenas"], late[-1]["arenas"]),
         "top_lines": _top_growing_lines(usable),
+        # Raw readings over the whole watch, for the shape column.
+        "shape": {k: [r[k] for r in usable] for k in ["rss"] + [k for k, _ in LAYERS]},
     }
 
     # Step 1: judge Python objects on their own number. It is clean (no
@@ -172,10 +210,17 @@ def render(report, pid):
                  f"{report['rss_end'] / MB:.0f} MB over the last {report['window_s']:.0f}s "
                  f"(~{rate:,.0f} MB/hour)")
     lines.append("")
-    lines.append(f"  {'where the growth is':34} {'growth':>12}")
-    for key, label in LAYERS:
-        lines.append(f"  {label:34} {_mb(report['growth'][key]):>12}")
-    lines.append(f"  {'total RSS (what the OS sees)':34} {_mb(report['rss_growth']):>12}")
+    colour, blamed = VERDICT_STYLE.get(v, (BOLD, None))
+    shape = report.get("shape", {})
+    lines.append(_paint(f"  {'where the growth is':34} {'growth':>12}   shape over the watch", DIM))
+    for key, label in LAYERS + [("rss", "total RSS (what the OS sees)")]:
+        grew = report["rss_growth"] if key == "rss" else report["growth"][key]
+        row = f"  {label:34} {_mb(grew):>12}   "
+        graph = sparkline(shape[key], min_span=MB) if shape.get(key) else ""
+        if key == blamed:
+            lines.append(_paint(row + graph + "  <- here", colour))
+        else:
+            lines.append(row + _paint(graph, CYAN))
     lines.append("")
 
     a0, a1 = report["arenas"]
@@ -212,4 +257,11 @@ def render(report, pid):
         lines.append("VERDICT: UNCLEAR. No single layer explains the growth "
                      f"(python {s['python']:.0%}, C {s['native']:.0%}, kept {s['kept']:.0%}, "
                      f"outside {s['outside']:.0%}). Watch for longer.")
-    return "\n".join(lines)
+    out = []
+    for line in lines:
+        if line.startswith("VERDICT:"):
+            line = _paint(line, colour)
+        elif line.startswith(("  MALLOC_ARENA_MAX", "  LD_PRELOAD", "Relief", "Compare", "Next:")):
+            line = _paint(line, CYAN)
+        out.append(line)
+    return "\n".join(out)
