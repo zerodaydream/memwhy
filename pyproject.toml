@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Is it a memory leak, or not? Point it at a running Python process and find out."
 readme = "README.md"
 license = { text = "MIT" }
-authors = [{ name = "Dhanush Anumakonda" }]
+authors = [{ name = "zerodaydream" }]
 requires-python = ">=3.8"
 dependencies = []
 keywords = ["memory leak", "glibc", "malloc", "jemalloc", "profiling", "debugging", "rss"]
