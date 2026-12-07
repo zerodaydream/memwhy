@@ -36,6 +36,11 @@ def in_allocator():
 
 def main():
     script = os.environ["MEMWHY_SCRIPT"]
+    # If a signal hits the target while gdb runs a function in it, gdb's
+    # default leaves it stuck in that call and the target dies on detach.
+    # With this on, gdb cancels the call and the target carries on unharmed.
+    # shortcut: that signal is dropped, not delivered; the window is ~1 ms.
+    gdb.execute("set unwindonsignal on")
     if in_allocator():
         print("MEMWHY_BUSY")
         return
@@ -55,4 +60,7 @@ def main():
 try:
     main()
 except Exception as e:  # report, never leave the target paused
-    print("MEMWHY_ERR %s" % e)
+    if "signal" in str(e):  # call was cancelled safely (see above): retry
+        print("MEMWHY_BUSY")
+    else:
+        print("MEMWHY_ERR %s" % e)

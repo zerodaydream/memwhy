@@ -1,13 +1,18 @@
 # memwhy
 
+[![tests](https://github.com/zerodaydream/memwhy/actions/workflows/tests.yml/badge.svg)](https://github.com/zerodaydream/memwhy/actions/workflows/tests.yml)
+![Python 3.8 to 3.14](https://img.shields.io/badge/python-3.8%20to%203.14-blue)
+![Linux](https://img.shields.io/badge/platform-linux-lightgrey)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 **Stop hunting memory leaks that aren't there.**
 
 Your Python app's memory keeps climbing. memwhy tells you if it's really a leak, in one minute.
 
 ```bash
-python -m memwhy <pid>           # diagnose: is it a leak, and where?
-python -m memwhy trim <pid>      # relief now: give kept memory back to the OS
-python -m memwhy verify -- <cmd> # prove the fix on your app before deploying
+memwhy <pid>           # diagnose: is it a leak, and where?
+memwhy trim <pid>      # relief now: give kept memory back to the OS
+memwhy verify -- <cmd> # prove the fix on your app before deploying
 ```
 
 ```
@@ -163,16 +168,25 @@ straight away (our always-busy demo got almost nothing back).
 
 ## Quick start
 
-Run memwhy in the same machine or container as the program you want to check.
+Install it in the same machine or container as the program you want to check.
+No dependencies: memwhy is pure standard-library Python.
 
 ```bash
-python -m memwhy <pid>                 # watch for 60s, then give a verdict
-python -m memwhy <pid> --duration 600  # watch longer for slow leaks
-python -m memwhy <pid> --json          # machine-readable output
+pip install memwhy
+# or the latest from GitHub:
+pip install git+https://github.com/zerodaydream/memwhy
+```
 
-python -m memwhy trim <pid>            # give glibc's kept memory back to the OS, now
+Then find your app's process ID (`ps aux | grep python`, or `pgrep -f uvicorn`) and:
 
-python -m memwhy verify --load "python load.py" -- uvicorn app:app
+```bash
+memwhy <pid>                 # watch for 60s, then give a verdict
+memwhy <pid> --duration 600  # watch longer for slow leaks
+memwhy <pid> --json          # machine-readable output
+
+memwhy trim <pid>            # give glibc's kept memory back to the OS, now
+
+memwhy verify --load "python load.py" -- uvicorn app:app
                                        # restarts your app once per allocator setup
 ```
 
@@ -187,7 +201,6 @@ your laptop), not on the production instance: it starts and stops your app.
 
 - Run it as the same user as the target, or root. In Docker, add `--cap-add=SYS_PTRACE`.
 - Point it at a process that has been running for a while (a minute or more).
-- No dependencies: memwhy is standard-library Python.
 
 ## How it works
 
@@ -229,9 +242,17 @@ sh examples/fastapi/run.sh verify   # verify on the example (verify | verify-bug
 ```
 
 The [`demos/`](demos/) cover each verdict: a real leak, a C leak, glibc hoarding, an
-mmap leak and a healthy program. **79 of 80 checks pass** across Python 3.8 to 3.14
-(8 setups, 2 rounds). The one miss was a healthy program only 10 seconds old, called
-"NOT A LEAK" while glibc was still settling. memwhy never called a real leak harmless.
+mmap leak and a healthy program. In the latest full run, **39 of 40 checks pass** across
+Python 3.8 to 3.14 (8 setups, no retries). The one miss was a young healthy program
+called "NOT A LEAK" while glibc was still settling: the harmless direction. memwhy did
+not call a real leak harmless in any run. `python tests/test_verdict.py` checks the
+verdict logic on recorded readings in a second, without Docker.
+
+## Contributing
+
+Issues and pull requests are welcome. The most useful thing you can share: **a real
+case**. If memwhy gave you a verdict on a real service (right or wrong), open an issue
+with the output. Every pull request runs the demo suite on Python 3.8 to 3.14.
 
 ## Known limits
 
@@ -244,3 +265,7 @@ mmap leak and a healthy program. **79 of 80 checks pass** across Python 3.8 to 3
 - `verify` is only as good as the traffic you give it: use a `--load` that looks like
   production. It tests jemalloc with default settings only.
 - `trim` needs glibc (`malloc_trim`); it does nothing on Alpine/musl.
+
+## License
+
+[MIT](LICENSE)

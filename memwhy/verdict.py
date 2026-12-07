@@ -108,10 +108,17 @@ def analyze(readings):
     # Step 1: judge Python objects on their own number. It is clean (no
     # allocator or OS noise), so a steady climb there is a leak even when the
     # OS number is jumpy. Data that is only "in flight" bounces instead.
+    # A leaking dict or list resizes now and then (one big jump), so a leak
+    # is not always a straight line, but it only ever goes up.
     py = growth["python"]
-    py_straight = _straightness(ts, [r["python"] for r in late])
+    py_values = [r["python"] for r in late]
+    py_straight = _straightness(ts, py_values)
+    steps = [b - a for a, b in zip(py_values, py_values[1:])]
+    # >= not >: _floor makes the first two values of a rising series equal.
+    py_rising = sum(1 for d in steps if d >= 0) / len(steps) if steps else 0
     report["python_straightness"] = py_straight
-    if py >= max(3 * MB, 0.15 * max(rss_growth, 0)) and py_straight >= 0.9:
+    report["python_rising"] = py_rising
+    if py >= max(3 * MB, 0.15 * max(rss_growth, 0)) and (py_straight >= 0.9 or py_rising >= 0.8):
         report["verdict"] = "PYTHON_LEAK"
         report["shares"] = {}
         return report

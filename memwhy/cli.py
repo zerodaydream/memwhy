@@ -103,5 +103,11 @@ def watch_main(argv):
     return report
 
 
+def console():
+    """Entry point for the `memwhy` command (pip install creates it)."""
+    main()
+    return 0
+
+
 if __name__ == "__main__":
     main()

@@ -1,0 +1,49 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  demos:
+    # Each job builds a small Debian image with that Python + gdb, then runs
+    # the 5 demo programs with memwhy watching them (see test_demos.sh).
+    name: Python ${{ matrix.python }}${{ matrix.attach && ' (via gdb)' || '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { python: "3.8",  tag: "3.8-slim" }
+          - { python: "3.9",  tag: "3.9-slim" }
+          - { python: "3.10", tag: "3.10-slim-bookworm" }
+          - { python: "3.11", tag: "3.11-slim-bookworm" }
+          - { python: "3.12", tag: "3.12-slim" }
+          - { python: "3.13", tag: "3.13-slim" }
+          - { python: "3.14", tag: "3.14-slim" }
+          - { python: "3.14", tag: "3.14-slim", attach: gdb }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build test image
+        run: docker build --build-arg TAG=${{ matrix.tag }} -t memwhy-test tests
+      - name: Run demos
+        env:
+          IMAGE: memwhy-test
+          MEMWHY_ATTACH: ${{ matrix.attach }}
+          WARMUP: "20"
+          RETRIES: "1"
+        run: sh test_demos.sh
+
+  package:
+    name: pip install works
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install .
+      - run: memwhy --help && memwhy trim --help && memwhy verify --help
+      - run: python tests/test_verdict.py
