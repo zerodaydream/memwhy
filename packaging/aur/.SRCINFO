@@ -10,7 +10,6 @@ pkgbase = memwhy
 	makedepends = python-setuptools
 	makedepends = python-wheel
 	depends = python
-	optdepends = gdb: attach to Python processes older than 3.14, or of another version
 	optdepends = jemalloc: let memwhy verify test jemalloc too
 	source = https://files.pythonhosted.org/packages/source/m/memwhy/memwhy-0.1.0.tar.gz
 	sha256sums = SKIP

@@ -11,6 +11,6 @@ run() {  # label image [attach]
   rm -f /tmp/memwhy-versions.$$
 }
 for v in 3.8 3.9 3.10 3.11 3.12 3.13 3.14; do run "$v" "memwhy-test:$v"; done
-# 3.14 normally uses sys.remote_exec; also check the gdb path works there.
-run "3.14 via gdb" memwhy-test:3.14 gdb
+# 3.14 normally uses sys.remote_exec; also check the ptrace path works there.
+run "3.14 via ptrace" memwhy-test:3.14 ptrace
 exit $status

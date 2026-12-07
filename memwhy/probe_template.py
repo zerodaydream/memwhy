@@ -1,6 +1,6 @@
 # This file is NOT run by memwhy directly. memwhy copies it, fills in
 # __OUT__ and __ACTION__, and has it run INSIDE the target process (with
-# sys.remote_exec on Python 3.14+, or through gdb on older versions).
+# sys.remote_exec on Python 3.14+, or through ptrace_inject.py otherwise).
 # It must only use the standard library and work on Python 3.8+, and it
 # writes its readings to a JSON file that memwhy then reads.
 
