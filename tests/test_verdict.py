@@ -13,13 +13,23 @@ def readings(python_mb, rss_mb):
              "errors": []} for i, (p, r) in enumerate(zip(python_mb, rss_mb))]
 
 
-# Recorded from a real_leak run that was wrongly called UNCLEAR: Python memory
-# rises at every reading, with one jump when the leaking dict resized.
-py = [0.0, 2.3, 4.5, 6.6, 8.7, 10.9, 13.0, 15.1, 27.2, 29.4, 31.6]
-rss = [42.4, 48.6, 57.2, 66.9, 75.5, 81.1, 93.9, 101.3, 115.1, 119.2, 116.6]
-assert analyze(readings(py, rss))["verdict"] == "PYTHON_LEAK"
+# real_leak as seen in real runs: Python memory rises at every reading, with
+# one big jump when the leaking dict resizes.
+py = [0.0] + [2.1 * i for i in range(1, 15)]
+py = py[:9] + [p + 12.0 for p in py[9:]]  # the resize
+rss = [40 + 4.0 * i for i in range(15)]
+assert analyze(readings(py, rss))["verdict"] == "PYTHON_LEAK", analyze(readings(py, rss))
 
-# Python memory flat while RSS is flat: not a leak.
-assert analyze(readings([0.1] * 11, [60.0] * 11))["verdict"] == "NOT_GROWING"
+# Healthy program read mid-work at the end of the window (seen on a 4-core CI
+# machine): Python memory jumps at one end. That is not a leak.
+py = [0.1] * 11 + [8.7, 15.0, 10.1, 12.0]
+rss = [56 + 0.6 * i for i in range(15)]
+assert analyze(readings(py, rss))["verdict"] != "PYTHON_LEAK", analyze(readings(py, rss))
+
+# Python memory and RSS flat: not growing.
+assert analyze(readings([0.1] * 15, [60.0] * 15))["verdict"] == "NOT_GROWING"
+
+# Too few readings: say so instead of guessing.
+assert analyze(readings([0.1] * 8, [60.0] * 8))["verdict"] == "TOO_SHORT"
 
 print("ok")

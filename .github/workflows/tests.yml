@@ -25,7 +25,7 @@ jobs:
           - { python: "3.14", tag: "3.14-slim" }
           - { python: "3.14", tag: "3.14-slim", attach: gdb }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build test image
         run: docker build --build-arg TAG=${{ matrix.tag }} -t memwhy-test tests
       - name: Run demos
@@ -40,8 +40,8 @@ jobs:
     name: pip install works
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: pip install .

@@ -45,17 +45,15 @@ def _floor(readings):
     return out
 
 
-def _rises_throughout(late):
+def _rises_throughout(late, key="rss"):
     """True if memory rises in every third of the window, not in one jump.
 
     A leak grows a bit all the time. A healthy program can jump once (a
     cache filling up, glibc settling) and then stay flat: that is not a leak.
     """
     n = len(late)
-    if n < 6:
-        return True  # too few readings to tell; rely on the other checks
     thirds = [late[:n // 3], late[n // 3:2 * n // 3], late[2 * n // 3:]]
-    lows = [min(r["rss"] for r in part) for part in thirds]
+    lows = [min(r[key] for r in part) for part in thirds]
     total = lows[2] - lows[0]
     if total <= 0:
         return False
@@ -80,9 +78,13 @@ def analyze(readings):
     # start at 0 there, so drop it. Then judge only the second half of the
     # run, so start-up warm-up isn't mistaken for a leak.
     usable = readings[1:]
-    if len(usable) < 4:
-        return {"verdict": "TOO_SHORT", "headline": "Not enough readings. Watch for longer."}
-    late = usable[len(usable) // 2:] if len(usable) >= 8 else usable
+    # We judge the second half; it needs enough points to tell "rises the whole
+    # time" from "one reading landed mid-work". 12 readings = ~40s at -i 3.
+    if len(usable) < 12:
+        return {"verdict": "TOO_SHORT",
+                "headline": f"Only {len(usable)} usable readings; need 12 to judge. "
+                            "Watch longer (--duration) or more often (--interval)."}
+    late = usable[len(usable) // 2:]
     late = _floor(late)
     ts = [r["t"] for r in late]
     window = ts[-1] - ts[0]
@@ -118,7 +120,8 @@ def analyze(readings):
     py_rising = sum(1 for d in steps if d >= 0) / len(steps) if steps else 0
     report["python_straightness"] = py_straight
     report["python_rising"] = py_rising
-    if py >= max(3 * MB, 0.15 * max(rss_growth, 0)) and (py_straight >= 0.9 or py_rising >= 0.8):
+    if (py >= max(3 * MB, 0.15 * max(rss_growth, 0)) and (py_straight >= 0.9 or py_rising >= 0.8)
+            and _rises_throughout(late, "python")):
         report["verdict"] = "PYTHON_LEAK"
         report["shares"] = {}
         return report
@@ -142,11 +145,13 @@ def analyze(readings):
     report["shares"] = {"python": py / rss_growth, "native": native / rss_growth,
                         "kept": kept / rss_growth, "outside": outside / rss_growth}
 
-    if native >= 0.4 * rss_growth:
+    # The blamed layer must itself rise throughout the window: a reading that
+    # lands mid-work makes a layer jump at one end without any real growth.
+    if native >= 0.4 * rss_growth and _rises_throughout(late, "glibc_in_use"):
         report["verdict"] = "NATIVE_LEAK"
-    elif kept >= 0.4 * rss_growth:
+    elif kept >= 0.4 * rss_growth and _rises_throughout(late, "glibc_free_kept"):
         report["verdict"] = "GLIBC_HOARDING"
-    elif outside >= 0.4 * rss_growth:
+    elif outside >= 0.4 * rss_growth and _rises_throughout(late, "outside_glibc"):
         report["verdict"] = "OUTSIDE_GLIBC"
     else:
         report["verdict"] = "UNCLEAR"
